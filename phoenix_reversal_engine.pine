@@ -1,0 +1,118 @@
+//@version=5
+strategy("Phoenix Reversal Engine v1.0", overlay=true, initial_capital=100, default_qty_type=strategy.cash, currency=currency.USD)
+
+// ==========================================
+// 1. INPUTS & SETTINGS
+// ==========================================
+atr_period = input.int(10, "ATR Period", minval=1)
+atr_multiplier = input.float(3.0, "ATR Multiplier", step=0.1)
+fvg_threshold = input.float(0.1, "Min FVG Gap %", step=0.01) / 100
+risk_per_trade = input.float(15.0, "Risk per Trade (%)", minval=1.0, maxval=100.0) / 100
+rr_ratio = input.float(2.5, "Risk:Reward Ratio", step=0.1)
+
+// ==========================================
+// 2. INDICATORS
+// ==========================================
+
+// Adaptive SuperTrend (Primary Trend)
+[supertrend, direction] = strategy.closedtrades > 0 ? ta.supertrend(atr_multiplier, atr_period) : ta.supertrend(atr_multiplier, atr_period)
+plot(direction < 0 ? supertrend : na, "SuperTrend Bull", color=color.green, style=plot.style_linebr)
+plot(direction > 0 ? supertrend : na, "SuperTrend Bear", color=color.red, style=plot.style_linebr)
+
+// EMAs (Trend Alignment)
+ema9 = ta.ema(close, 9)
+ema20 = ta.ema(close, 20)
+ema50 = ta.ema(close, 50)
+ema200 = ta.ema(close, 200)
+
+plot(ema9, "EMA 9", color=color.blue, display=display.none)
+plot(ema20, "EMA 20", color=color.orange, display=display.none)
+plot(ema200, "EMA 200", color=color.white, linewidth=2)
+
+// VWAP (Institutional Reference)
+vwap_val = ta.vwap(close)
+plot(vwap_val, "VWAP", color=color.purple, linewidth=1)
+
+// Fair Value Gap (FVG) Detection
+isBullFVG = high[2] < low[0] and (low[0] - high[2]) > (close[1] * fvg_threshold)
+isBearFVG = low[2] > high[0] and (low[2] - high[0]) > (close[1] * fvg_threshold)
+
+// Visualizing FVGs (Simplified)
+box.new(left=bar_index[2], top=high[2], right=bar_index, bottom=low[0], bgcolor=color.new(color.green, 80), border_color=na) if isBullFVG
+box.new(left=bar_index[2], top=low[2], right=bar_index, bottom=high[0], bgcolor=color.new(color.red, 80), border_color=na) if isBearFVG
+
+// ==========================================
+// 3. CONFLUENCE LOGIC
+// ==========================================
+
+// Multi-Timeframe Bias (Simulated on chart TF)
+higher_tf_bull = close > ema200
+higher_tf_bear = close < ema200
+
+// Confluence Score (Simple version)
+long_confluence = 0
+short_confluence = 0
+
+if direction < 0 // SuperTrend Bull
+    long_confluence += 30
+if isBullFVG
+    long_confluence += 25
+if close > vwap_val
+    long_confluence += 15
+if close > ema9 and ema9 > ema20
+    long_confluence += 10
+if higher_tf_bull
+    long_confluence += 20
+
+if direction > 0 // SuperTrend Bear
+    short_confluence += 30
+if isBearFVG
+    short_confluence += 25
+if close < vwap_val
+    short_confluence += 15
+if close < ema9 and ema9 < ema20
+    short_confluence += 10
+if higher_tf_bear
+    short_confluence += 20
+
+// ==========================================
+// 4. STRATEGY EXECUTION (ENTRY/EXIT)
+// ==========================================
+
+// Entry Conditions
+long_condition = (long_confluence >= 70) and strategy.position_size == 0
+short_condition = (short_confluence >= 70) and strategy.position_size == 0
+
+// Risk Management & Position Sizing
+// Formula: Qty = (Equity * Risk%) / (Price - Stop)
+// We'll use ATR for stop distance
+stop_dist = ta.atr(14) * 2
+long_sl = close - stop_dist
+long_tp = close + (stop_dist * rr_ratio)
+
+short_sl = close + stop_dist
+short_tp = close - (stop_dist * rr_ratio)
+
+// Strategy Entry
+if long_condition
+    strategy.entry("PHX-LONG", strategy.long, comment="CONFL:" + str.tostring(long_confluence))
+    strategy.exit("Exit LONG", "PHX-LONG", stop=long_sl, limit=long_tp, comment_loss="SL", comment_profit="TP")
+
+if short_condition
+    strategy.entry("PHX-SHORT", strategy.short, comment="CONFL:" + str.tostring(short_confluence))
+    strategy.exit("Exit SHORT", "PHX-SHORT", stop=short_sl, limit=short_tp, comment_loss="SL", comment_profit="TP")
+
+// ==========================================
+// 5. ALERTS (For Webhook)
+// ==========================================
+alert_msg_long = '{"action": "long", "symbol": "' + syminfo.ticker + '", "sl": ' + str.tostring(long_sl) + ', "tp": ' + str.tostring(long_tp) + '}'
+alert_msg_short = '{"action": "short", "symbol": "' + syminfo.ticker + '", "sl": ' + str.tostring(short_sl) + ', "tp": ' + str.tostring(short_tp) + '}'
+
+if long_condition
+    alert(alert_msg_long, alert.freq_once_per_bar)
+if short_condition
+    alert(alert_msg_short, alert.freq_once_per_bar)
+
+// Visual Signal markers
+plotshape(long_condition, style=shape.triangleup, location=location.belowbar, color=color.green, size=size.small, title="PHX LONG")
+plotshape(short_condition, style=shape.triangledown, location=location.abovebar, color=color.red, size=size.small, title="PHX SHORT")
